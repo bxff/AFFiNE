@@ -243,7 +243,14 @@ export class DocCRUD {
     const root = this.root;
     if (!root || root === targetId) return null;
 
+    const visited = new Set<string>();
+
     const findParent = (parentId: string): string | null => {
+      if (visited.has(parentId)) {
+        return null;
+      }
+      visited.add(parentId);
+
       const parentYBlock = this._yBlocks.get(parentId);
       if (!parentYBlock) return null;
 
@@ -260,6 +267,32 @@ export class DocCRUD {
     };
 
     return findParent(root);
+  }
+
+  private _hasDescendant(ancestorId: string, targetId: string): boolean {
+    if (ancestorId === targetId) return true;
+
+    const visited = new Set<string>();
+    const stack = [ancestorId];
+
+    while (stack.length > 0) {
+      const currentId = stack.pop()!;
+      if (visited.has(currentId)) continue;
+      visited.add(currentId);
+
+      const current = this._yBlocks.get(currentId);
+      if (!current) continue;
+
+      const children = current.get('sys:children') as Y.Array<string>;
+      for (const childId of children.toArray()) {
+        if (childId === targetId) return true;
+        if (!visited.has(childId)) {
+          stack.push(childId);
+        }
+      }
+    }
+
+    return false;
   }
 
   getPrev(id: string) {
@@ -299,6 +332,14 @@ export class DocCRUD {
         'Cannot move blocks when the new parent is in the blocks to move'
       );
       return;
+    }
+
+    // Prevent creating cycles: new parent cannot be a descendant of any moved block.
+    for (const blockId of blocksToMove) {
+      if (this._hasDescendant(blockId, newParent)) {
+        console.error('Cannot move blocks into their own descendant');
+        return;
+      }
     }
 
     // A map to store parent block and their respective child blocks
@@ -390,8 +431,31 @@ export class DocCRUD {
     const yBlock = this._yBlocks.get(id);
     if (!yBlock) return;
 
+    // Avoid malformed children arrays.
+    const uniqueChildren = Array.from(new Set(children));
+    if (uniqueChildren.length !== children.length) {
+      console.error('Cannot set duplicate children');
+      return;
+    }
+
+    for (const childId of uniqueChildren) {
+      if (childId === id) {
+        console.error('Cannot set block as its own child');
+        return;
+      }
+      if (!this._yBlocks.has(childId)) {
+        console.error('Cannot set non-existing block as child');
+        return;
+      }
+      // If child already reaches current block, adding id -> child creates a cycle.
+      if (this._hasDescendant(childId, id)) {
+        console.error('Cannot create circular parent/children relation');
+        return;
+      }
+    }
+
     const yChildrenArray = yBlock.get('sys:children') as Y.Array<string>;
     yChildrenArray.delete(0, yChildrenArray.length);
-    yChildrenArray.push(children);
+    yChildrenArray.push(uniqueChildren);
   }
 }
